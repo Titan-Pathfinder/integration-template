@@ -1,161 +1,185 @@
-//! An RPC-backed account cache for Titan venue state updates.
-//!
-//! `RpcClientCache` wraps a `RpcClient` and provides a thread-safe, in-memory
-//! cache of Solana accounts. This accelerates venue state updates by avoiding
-//! redundant RPC calls and ensures consistent account snapshots when integrating
-//! multiple pools and venues.
-//!
-//! The cache implements the `AccountsCache` trait, which is used by Titan's
-//! trading venues during:
-//! - Pool initialization
-//! - State refreshing
-//! - Boundary scanning
-//! - Quoting
-//!
-//! The internal storage uses a `DashMap<Pubkey, Option<Account>>`, making it
-//! both concurrent and lock-free at the application level.
-
-use ahash::AHashMap;
+//! Fresh RPC batches for tooling, with explicit immutable snapshots for replay.
+//! Titan's production AccountsCache remains supplied by the integration host.
 use async_trait::async_trait;
-use dashmap::DashMap;
+use serde_json::json;
 use solana_account::Account;
+use solana_account_decoder_client_types::{UiAccount, UiAccountEncoding};
+use solana_client::{
+    rpc_config::RpcAccountInfoConfig, rpc_request::RpcRequest, rpc_response::Response,
+};
 use solana_pubkey::Pubkey;
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
+use tokio::sync::Mutex;
 
 use crate::account_caching::{AccountCacheError, AccountsCache};
-
-/// Internal alias for the in-memory account cache.
-/// Stores `Some(Account)` for found accounts and `None` for known-missing accounts.
-///
-/// Using `Option<Account>` avoids retrying missing accounts on every request.
-type AccountCache = DashMap<Pubkey, Option<Account>>;
-
-/// A caching layer around a Solana RPC client.
-///
-/// The cache performs the following optimizations:
-///
-/// - **Single-account fetch**: Cache hits avoid RPC calls entirely.
-/// - **Multi-account fetch**: Groups unknown keys into a single `get_multiple_accounts` RPC call.
-/// - **Caching negative lookups**: Accounts that consistently return `None` are also stored.
-/// - **Thread-safe reads/writes** using `DashMap`.
-pub struct RpcClientCache {
-    rpc_client: RpcClient,
-    cache: AccountCache,
+fn invalid(message: &str) -> AccountCacheError {
+    AccountCacheError::FailedToFetchAccount(std::io::Error::other(message).into())
 }
 
-impl RpcClientCache {
-    /// Construct a new RPC cache from an existing `RpcClient`.
-    pub fn new(rpc_client: RpcClient) -> Self {
-        let cache = AccountCache::default();
-        Self { rpc_client, cache }
-    }
-
-    /// Clear all cached entries.
-    ///
-    /// Useful when a system update or transaction batch invalidates local state.
-    pub fn reset_cache(&mut self) {
-        self.cache.clear();
-    }
-
-    /// Retrieve multiple accounts from the cache without making RPC requests.
-    ///
-    /// For each pubkey:
-    /// - If present in the cache → returned immediately.
-    /// - If absent → `None` is returned.
-    ///
-    /// This does **not** fetch from RPC; it only reads cached values.
-    pub fn get_multiple(&self, pubkeys: &[Pubkey]) -> Vec<Option<Account>> {
-        let mut result = Vec::with_capacity(pubkeys.len());
-        pubkeys.iter().for_each(|key| {
-            if let Some(value) = self.cache.get(key) {
-                result.push(value.clone());
-            } else {
-                result.push(None);
-            }
-        });
-
-        result
+/// One bank response. Known absent accounts return None; undiscovered keys error
+/// rather than silently fetching newer data or pretending an account is absent.
+#[derive(Debug)]
+pub struct RpcSnapshot {
+    slot: u64,
+    accounts: HashMap<Pubkey, Option<Account>>,
+}
+impl RpcSnapshot {
+    pub fn slot(&self) -> u64 {
+        self.slot
     }
 }
-
 #[async_trait]
-impl AccountsCache for RpcClientCache {
-    /// Get a single account by pubkey.
-    ///
-    /// - Cache hit → returned immediately.
-    /// - Cache miss → RPC call made, then result cached.
-    ///
-    /// Errors are converted into `AccountCacheError`.
-    async fn get_account(&self, pubkey: &Pubkey) -> Result<Option<Account>, AccountCacheError> {
-        if let Some(account) = self.cache.get(pubkey) {
-            return Ok(account.to_owned());
-        }
-
-        let response: Account = self
-            .rpc_client
-            .get_account(pubkey)
-            .await
-            .map_err(AccountCacheError::FailedToFetchAccount)?;
-
-        // Cache positive lookup
-        self.cache.insert(*pubkey, Some(response.clone()));
-
-        Ok(Some(response))
+impl AccountsCache for RpcSnapshot {
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, AccountCacheError> {
+        self.accounts
+            .get(key)
+            .cloned()
+            .ok_or_else(|| invalid("account outside pinned RPC snapshot"))
     }
-
-    /// Fetch multiple accounts, using cached values where possible and batching
-    /// missing keys into a single RPC call.
-    ///
-    /// Steps:
-    /// 1. Split pubkeys into cache hits and misses.
-    /// 2. Fetch misses using `get_multiple_accounts`.
-    /// 3. Store results (including `None` values) in cache.
-    /// 4. Return accounts in the same order as `pubkeys`.
     async fn get_accounts(
         &self,
-        pubkeys: &[Pubkey],
+        keys: &[Pubkey],
     ) -> Result<Vec<Option<Account>>, AccountCacheError> {
-        let mut keys = Vec::new();
-        let mut result_map: AHashMap<Pubkey, Option<Account>> = AHashMap::default();
-        let cached_results = self.get_multiple(pubkeys);
+        keys.iter()
+            .map(|key| {
+                self.accounts
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| invalid("account outside pinned RPC snapshot"))
+            })
+            .collect()
+    }
+}
 
-        // Identify cache hits and misses
-        cached_results
+/// Fresh batches atomically replace the latest cached generation. Reads never
+/// assemble a map from several generations. Retain an RpcSnapshot when several
+/// calls (quote + simulation, including clock) must use identical data.
+pub struct RpcClientCache {
+    rpc_client: RpcClient,
+    latest: RwLock<Option<Arc<RpcSnapshot>>>,
+    // Serialize RPC fetch/publication, including single-account misses. The
+    // high-water mark survives reset_cache; out-of-order nodes cannot rewind it.
+    fetch: Mutex<u64>,
+}
+impl RpcClientCache {
+    pub fn new(rpc_client: RpcClient) -> Self {
+        Self {
+            rpc_client,
+            latest: RwLock::new(None),
+            fetch: Mutex::new(0),
+        }
+    }
+    pub fn reset_cache(&mut self) {
+        *self.latest.get_mut().expect("RPC snapshot lock poisoned") = None;
+    }
+    /// Diagnostic read of the current batch only. Not-present and known-absent
+    /// both map to None here. Use snapshot() for quote/simulation replay.
+    pub fn get_multiple(&self, keys: &[Pubkey]) -> Vec<Option<Account>> {
+        let latest = self.latest.read().expect("RPC snapshot lock poisoned");
+        keys.iter()
+            .map(|key| {
+                latest
+                    .as_ref()
+                    .and_then(|s| s.accounts.get(key))
+                    .cloned()
+                    .flatten()
+            })
+            .collect()
+    }
+    /// Capture every requested key in one response, without reusing cache hits.
+    pub async fn snapshot(&self, keys: &[Pubkey]) -> Result<Arc<RpcSnapshot>, AccountCacheError> {
+        let mut floor = self.fetch.lock().await;
+        self.fetch_snapshot(keys, &mut floor).await
+    }
+    async fn fetch_snapshot(
+        &self,
+        keys: &[Pubkey],
+        floor: &mut u64,
+    ) -> Result<Arc<RpcSnapshot>, AccountCacheError> {
+        if keys.is_empty() || keys.len() > 100 {
+            return Err(invalid("RPC snapshot requires 1..=100 accounts"));
+        }
+        // The SDK convenience method maps failed decodes to None. Preserve RPC
+        // null separately: absent optional accounts can mean unlimited capacity.
+        let response: Response<Vec<Option<UiAccount>>> = self
+            .rpc_client
+            .send(
+                RpcRequest::GetMultipleAccounts,
+                json!([
+                    keys.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    RpcAccountInfoConfig {
+                        encoding: Some(UiAccountEncoding::Base64Zstd),
+                        commitment: Some(self.rpc_client.commitment()),
+                        min_context_slot: Some(*floor),
+                        ..Default::default()
+                    }
+                ]),
+            )
+            .await
+            .map_err(AccountCacheError::FailedToFetchAccount)?;
+        if response.value.len() != keys.len() {
+            return Err(invalid("RPC returned wrong account count"));
+        }
+        if response.context.slot < *floor {
+            return Err(invalid("RPC snapshot slot moved backwards"));
+        }
+        let accounts = keys
             .iter()
-            .zip(pubkeys.iter())
-            .for_each(|(account, pubkey)| {
-                if let Some(res) = account {
-                    // Cached hit
-                    result_map.insert(*pubkey, Some(res.clone()));
-                } else {
-                    // Needs RPC fetch
-                    keys.push(*pubkey);
-                }
-            });
-
-        // Batch RPC call for missing keys
-        if !keys.is_empty() {
-            let response = self
-                .rpc_client
-                .get_multiple_accounts(&keys)
-                .await
-                .map_err(AccountCacheError::FailedToFetchAccount)?;
-
-            // Update map and cache
-            for (pubkey, account) in keys.iter().zip(response.iter()) {
-                result_map.insert(*pubkey, account.clone());
-                self.cache.insert(*pubkey, account.clone());
-            }
+            .copied()
+            .zip(response.value)
+            .map(|(key, value)| {
+                let account = value
+                    .map(|value| {
+                        value
+                            .decode::<Account>()
+                            .ok_or_else(|| invalid(&format!("RPC failed to decode account {key}")))
+                    })
+                    .transpose()?;
+                Ok((key, account))
+            })
+            .collect::<Result<HashMap<_, _>, AccountCacheError>>()?;
+        let snapshot = Arc::new(RpcSnapshot {
+            slot: response.context.slot,
+            accounts,
+        });
+        *self
+            .latest
+            .write()
+            .map_err(|_| AccountCacheError::FailedToAcquireWriteLock)? = Some(snapshot.clone());
+        *floor = snapshot.slot;
+        Ok(snapshot)
+    }
+}
+#[async_trait]
+impl AccountsCache for RpcClientCache {
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, AccountCacheError> {
+        let mut floor = self.fetch.lock().await;
+        if let Some(value) = self
+            .latest
+            .read()
+            .map_err(|_| AccountCacheError::FailedToAcquireReadLock)?
+            .as_ref()
+            .and_then(|s| s.accounts.get(key))
+            .cloned()
+        {
+            return Ok(value);
         }
-
-        // Reassemble results in original input order
-        let mut result = Vec::new();
-
-        for pubkey in pubkeys {
-            let item = result_map.get(pubkey).unwrap();
-            result.push(item.clone());
+        self.fetch_snapshot(&[*key], &mut floor)
+            .await?
+            .get_account(key)
+            .await
+    }
+    async fn get_accounts(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, AccountCacheError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
         }
-
-        Ok(result)
+        self.snapshot(keys).await?.get_accounts(keys).await
     }
 }
