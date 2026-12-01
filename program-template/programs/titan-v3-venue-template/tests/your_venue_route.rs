@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{RouteConfig, run_swap_route};
+use common::{run_swap_route, RouteConfig};
 use solana_pubkey::Pubkey;
 use titan_integration_template::your_venue::YourVenue;
 

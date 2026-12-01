@@ -1,0 +1,3 @@
+[toolchain]
+# litesvm 0.18 pulls in Agave 4.3 crates, which require rustc >= 1.97.1.
+channel = "1.97.1"

@@ -4,8 +4,8 @@
 #![allow(deprecated)]
 
 use solana_instruction::{AccountMeta, Instruction};
+use solana_program::program_error::ProgramError;
 use solana_pubkey::Pubkey;
-use solana_sysvar::__private::ProgramError;
 use std::mem::size_of;
 
 #[repr(C)]

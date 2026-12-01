@@ -157,7 +157,7 @@ fn setup_litesvm(programs: &[Pubkey]) -> (LiteSVM, Keypair) {
     let mut litesvm = LiteSVM::new()
         .with_compute_budget(ComputeBudget {
             compute_unit_limit: 1_400_000,
-            ..Default::default()
+            ..ComputeBudget::new_with_defaults(true)
         })
         .with_blockhash_check(false)
         .with_sigverify(false)
@@ -173,7 +173,7 @@ fn setup_litesvm(programs: &[Pubkey]) -> (LiteSVM, Keypair) {
     let account = Account {
         lamports: 10_000 * LAMPORTS_PER_SOL,
         data: vec![],
-        owner: solana_sdk::system_program::id(),
+        owner: solana_sdk_ids::system_program::id(),
         executable: false,
         rent_epoch: 0,
     };

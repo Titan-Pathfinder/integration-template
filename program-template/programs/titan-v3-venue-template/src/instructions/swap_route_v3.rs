@@ -26,18 +26,18 @@ pub struct SwapRouteV3<'info> {
     #[account(mut)]
     pub output_token_account: UncheckedAccount<'info>,
     /// CHECK: standard SPL Token program.
-    pub token_program: AccountInfo<'info>,
+    pub token_program: UncheckedAccount<'info>,
     /// CHECK: Token-2022 program.
-    pub token_2022_program: AccountInfo<'info>,
+    pub token_2022_program: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
     /// CHECK: associated token program.
-    pub associated_token_program: AccountInfo<'info>,
+    pub associated_token_program: UncheckedAccount<'info>,
     /// CHECK: optional token ledger/input amount source.
-    pub token_ledger: Option<AccountInfo<'info>>,
+    pub token_ledger: Option<UncheckedAccount<'info>>,
     /// CHECK: reserved optional route account; pass this program id when unused.
-    pub reserved_optional_account_0: Option<AccountInfo<'info>>,
+    pub reserved_optional_account_0: Option<UncheckedAccount<'info>>,
     /// CHECK: reserved optional route account; pass this program id when unused.
-    pub reserved_optional_account_1: Option<AccountInfo<'info>>,
+    pub reserved_optional_account_1: Option<UncheckedAccount<'info>>,
 }
 
 /// Remaining account layout:
@@ -50,7 +50,7 @@ pub struct SwapRouteV3<'info> {
 /// `invoke_signed`, but omits the final program account from the venue's `AccountMeta`s.
 impl SwapRouteV3<'_> {
     pub fn execute<'info>(
-        ctx: Context<'_, '_, 'info, 'info, SwapRouteV3<'info>>,
+        ctx: Context<'info, SwapRouteV3<'info>>,
         amount: u64,
         mints: u8,
         swaps: Vec<SwapSpecInputV2>,
@@ -77,7 +77,7 @@ impl SwapRouteV3<'_> {
         }
 
         let ledger_amount = read_token_ledger(
-            &ctx.accounts.token_ledger,
+            ctx.accounts.token_ledger.as_deref(),
             &ctx.accounts.input_token_account.to_account_info(),
         )?;
 
@@ -360,7 +360,7 @@ fn perform_cpi_swap<'info>(
 }
 
 fn read_token_ledger<'info>(
-    token_ledger: &Option<AccountInfo<'info>>,
+    token_ledger: Option<&AccountInfo<'info>>,
     input_token_account: &AccountInfo<'info>,
 ) -> Result<Option<u64>> {
     let Some(ledger_account) = token_ledger else {
@@ -431,12 +431,12 @@ fn transfer_tokens<'info>(
 
         match signer_seeds {
             Some(seeds) => transfer_checked(
-                CpiContext::new_with_signer(token_program.to_account_info(), accounts, seeds),
+                CpiContext::new_with_signer(token_program.key(), accounts, seeds),
                 amount,
                 decimals,
             ),
             None => transfer_checked(
-                CpiContext::new(token_program.to_account_info(), accounts),
+                CpiContext::new(token_program.key(), accounts),
                 amount,
                 decimals,
             ),
@@ -450,13 +450,10 @@ fn transfer_tokens<'info>(
 
         match signer_seeds {
             Some(seeds) => transfer(
-                CpiContext::new_with_signer(token_program.to_account_info(), accounts, seeds),
+                CpiContext::new_with_signer(token_program.key(), accounts, seeds),
                 amount,
             ),
-            None => transfer(
-                CpiContext::new(token_program.to_account_info(), accounts),
-                amount,
-            ),
+            None => transfer(CpiContext::new(token_program.key(), accounts), amount),
         }
     }
 }
@@ -527,7 +524,7 @@ fn close_titan_pda_ata<'info>(
     signer_seeds: &[&[&[u8]]],
 ) -> Result<()> {
     close_account(CpiContext::new_with_signer(
-        token_program.to_account_info(),
+        token_program.key(),
         CloseAccount {
             account: ata.to_account_info(),
             destination: destination.to_account_info(),
@@ -552,11 +549,11 @@ fn close_token_account<'info>(
 
     match signer_seeds {
         Some(seeds) => close_account(CpiContext::new_with_signer(
-            token_program.to_account_info(),
+            token_program.key(),
             accounts,
             seeds,
         )),
-        None => close_account(CpiContext::new(token_program.to_account_info(), accounts)),
+        None => close_account(CpiContext::new(token_program.key(), accounts)),
     }
 }
 

@@ -5,7 +5,6 @@
 //! When you add your venue variant, add it to both enums in the same position
 //! and to the `cases` list below.
 
-use anchor_lang::AnchorSerialize;
 use titan_integration_template::swap_route::Venue as RouteBuilderVenue;
 use titan_v3_venue_template::state::Venue as ProgramVenue;
 
@@ -28,7 +27,7 @@ fn venue_enum_matches_route_builder() {
     ];
 
     for (program, route_builder) in cases {
-        let program_bytes = program.try_to_vec().unwrap();
+        let program_bytes = borsh::to_vec(&program).unwrap();
         let route_builder_bytes = route_builder.to_borsh_bytes();
         assert_eq!(
             program_bytes, route_builder_bytes,
