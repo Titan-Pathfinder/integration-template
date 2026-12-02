@@ -16,6 +16,12 @@ This template focuses on the venue integration surface:
 `programs/titan-v3-venue-template/src/instructions/venues/README.md`.** To see
 what's still left to fill in, run `make scorecard` from the repo root.
 
+## Requirements
+
+- rustc 1.97.1 (pinned in the repo's `rust-toolchain.toml`)
+- anchor-cli 1.2.2 — `make build-program` runs `anchor build --ignore-keys`,
+  which older Anchor CLIs don't support
+
 ## Build
 
 ```bash
@@ -31,7 +37,7 @@ needed to exercise Titan router account layout:
 ```rust
 #[instruction(discriminator = [42])]
 pub fn swap_route_v3<'info>(
-    ctx: Context<'_, '_, 'info, 'info, SwapRouteV3<'info>>,
+    ctx: Context<'info, SwapRouteV3<'info>>,
     amount: u64,
     mints: u8,
     swaps: Vec<SwapSpecInputV2>,

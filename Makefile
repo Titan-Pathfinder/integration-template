@@ -97,8 +97,10 @@ _venue-phase:
 		printf '  %-24s  %-8s  %s\n' 'On-chain program' "$$st" "$$dt"
 
 # --- public targets -----------------------------------------------------------
+# --ignore-keys: the declared T1TAN program id has no local keypair; anchor's
+# randomly generated target/deploy keypair would otherwise trigger a mismatch warning.
 build-program:
-	@cd program-template && anchor build
+	@cd program-template && anchor build --ignore-keys
 
 check-structure: _unit-phase
 

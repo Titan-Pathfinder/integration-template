@@ -18,7 +18,7 @@ pub mod titan_v3_venue_template {
 
     #[instruction(discriminator = [42])]
     pub fn swap_route_v3<'info>(
-        ctx: Context<'_, '_, 'info, 'info, SwapRouteV3<'info>>,
+        ctx: Context<'info, SwapRouteV3<'info>>,
         amount: u64,
         mints: u8,
         swaps: Vec<state::SwapSpecInputV2>,

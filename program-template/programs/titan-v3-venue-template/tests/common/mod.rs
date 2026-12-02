@@ -34,14 +34,16 @@ use solana_sysvar::clock::{self, Clock};
 use solana_transaction::Transaction;
 use spl_associated_token_account::get_associated_token_address_with_program_id;
 use spl_token::state::{Account as TokenAccount, AccountState};
-use titan_integration_template::account_caching::AccountsCache;
 use titan_integration_template::account_caching::rpc_cache::RpcClientCache;
+use titan_integration_template::account_caching::AccountsCache;
 use titan_integration_template::swap_route::{
-    ROUTE_WEIGHT_ALL, build_swap_leg, encode_swap_route_v3_data,
+    build_swap_leg, encode_swap_route_v3_data, ROUTE_WEIGHT_ALL,
 };
 use titan_integration_template::trading_venue::error::TradingVenueError;
 use titan_integration_template::trading_venue::token_info::TokenInfo;
-use titan_integration_template::trading_venue::{FromAccount, QuoteRequest, SwapType, TradingVenue};
+use titan_integration_template::trading_venue::{
+    FromAccount, QuoteRequest, SwapType, TradingVenue,
+};
 use titan_v3_venue_template::state::TitanPda;
 
 const SAMPLE_COUNT: usize = 10;
@@ -104,7 +106,12 @@ fn newest_rust_source_mtime(dir: &Path) -> Result<SystemTime, String> {
 fn ensure_route_program_is_fresh(route_so: &Path) -> Result<(), String> {
     let route_mtime = fs::metadata(route_so)
         .and_then(|metadata| metadata.modified())
-        .map_err(|e| format!("failed to stat built route program {}: {e}", route_so.display()))?;
+        .map_err(|e| {
+            format!(
+                "failed to stat built route program {}: {e}",
+                route_so.display()
+            )
+        })?;
     let src_dir = workspace_path("programs/titan-v3-venue-template/src");
     let source_mtime = newest_rust_source_mtime(&src_dir)?;
 
@@ -146,7 +153,7 @@ fn setup_litesvm() -> (LiteSVM, Keypair) {
     let mut litesvm = LiteSVM::new()
         .with_compute_budget(ComputeBudget {
             compute_unit_limit: 1_400_000,
-            ..Default::default()
+            ..ComputeBudget::new_with_defaults(true)
         })
         .with_blockhash_check(false)
         .with_sigverify(false)
@@ -156,7 +163,7 @@ fn setup_litesvm() -> (LiteSVM, Keypair) {
     let account = Account {
         lamports: 10_000 * LAMPORTS_PER_SOL,
         data: vec![],
-        owner: solana_sdk::system_program::id(),
+        owner: solana_sdk_ids::system_program::id(),
         executable: false,
         rent_epoch: 0,
     };
@@ -190,14 +197,13 @@ fn create_token_account(token: &TokenInfo, owner: Pubkey, amount: u64) -> Accoun
 }
 
 fn initialize_titan_pda(litesvm: &mut LiteSVM, payer: &Keypair, titan_pda: Pubkey) {
-    let data =
-        anchor_lang::solana_program::hash::hash(b"global:initialize").to_bytes()[..8].to_vec();
+    let data = solana_program::hash::hash(b"global:initialize").to_bytes()[..8].to_vec();
     let ix = Instruction {
         program_id: titan_v3_venue_template::ID,
         accounts: vec![
             AccountMeta::new(payer.pubkey(), true),
             AccountMeta::new(titan_pda, false),
-            AccountMeta::new_readonly(solana_sdk::system_program::id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
         ],
         data,
     };
@@ -251,7 +257,7 @@ fn build_route_instruction(
         AccountMeta::new(output_ata, false),
         AccountMeta::new_readonly(spl_token::ID, false),
         AccountMeta::new_readonly(spl_token_2022::ID, false),
-        AccountMeta::new_readonly(solana_sdk::system_program::id(), false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
         AccountMeta::new_readonly(spl_associated_token_account::ID, false),
         // Optional route accounts. Use this program id as the Anchor Option placeholder.
         AccountMeta::new_readonly(titan_v3_venue_template::ID, false),
@@ -314,7 +320,10 @@ async fn load_route_accounts(
     );
 
     litesvm
-        .set_account(input_ata, create_token_account(input_token, payer, u64::MAX))
+        .set_account(
+            input_ata,
+            create_token_account(input_token, payer, u64::MAX),
+        )
         .unwrap();
     litesvm
         .set_account(output_ata, create_token_account(output_token, payer, 0))
@@ -412,7 +421,10 @@ pub async fn run_swap_route<V: RouteVenue>(config: RouteConfig) {
 
     // (a) RPC endpoint.
     let Ok(rpc_url) = env::var("SOLANA_RPC_URL") else {
-        eprintln!("SKIP {}: set SOLANA_RPC_URL to run this swap-route test", current_test());
+        eprintln!(
+            "SKIP {}: set SOLANA_RPC_URL to run this swap-route test",
+            current_test()
+        );
         return;
     };
 
@@ -444,10 +456,16 @@ pub async fn run_swap_route<V: RouteVenue>(config: RouteConfig) {
 
     // Build the venue from live state.
     let rpc = RpcClient::new(rpc_url);
-    let venue_account = rpc.get_account(&config.pool).await.expect("failed to fetch pool account");
+    let venue_account = rpc
+        .get_account(&config.pool)
+        .await
+        .expect("failed to fetch pool account");
     let cache = RpcClientCache::new(rpc);
     let mut venue = V::from_account(&config.pool, &venue_account).expect("from_account failed");
-    venue.update_state(&cache).await.expect("update_state failed");
+    venue
+        .update_state(&cache)
+        .await
+        .expect("update_state failed");
 
     // LiteSVM with the route program + the venue's programs loaded.
     let (mut litesvm, payer) = setup_litesvm();

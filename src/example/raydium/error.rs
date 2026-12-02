@@ -1,6 +1,6 @@
 //! Error types
 
-use solana_sysvar::__private::ProgramError;
+use solana_program::program_error::ProgramError;
 use thiserror::Error;
 
 /// Errors that may be returned by the TokenAmm program.

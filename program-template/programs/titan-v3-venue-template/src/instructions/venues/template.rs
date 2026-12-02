@@ -17,7 +17,7 @@ pub fn swap(
     if TEMPLATE_PROGRAM_ID == Pubkey::default() {
         todo!("replace TEMPLATE_PROGRAM_ID with your venue program id")
     }
-    if SWAP_DISCRIMINATOR == &[0] {
+    if SWAP_DISCRIMINATOR == [0] {
         todo!("replace SWAP_DISCRIMINATOR with your venue's real swap discriminator")
     }
 
