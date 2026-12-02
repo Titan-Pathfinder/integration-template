@@ -24,7 +24,15 @@ This repo also includes `program-template/`, an Anchor template for the venue CP
 adapter Titan's router program calls during routed swaps.
 
 Use it to verify your venue's on-chain swap instruction shape against Titan
-router account layout and TitanPDA custody:
+router account layout and TitanPDA custody.
+
+Required tools:
+
+- rustc 1.97.1 (pinned in `rust-toolchain.toml`)
+- anchor-cli 1.2.2 — `make build-program` runs `anchor build --ignore-keys`,
+  which older Anchor CLIs don't support
+
+Then build:
 
 ```bash
 cargo check --manifest-path program-template/Cargo.toml
